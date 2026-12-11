@@ -34,6 +34,10 @@ export interface CalendarPluginSettings {
 	allDayReminderTime: string;
 	/** Bookkeeping of what is currently scheduled on the ntfy server (not a user setting). */
 	reminderState: ReminderState;
+	/** Morning summary push listing the day's events (all-day and timed). */
+	dailyDigestEnabled: boolean;
+	/** "HH:mm" at which the daily summary is sent. */
+	dailyDigestTime: string;
 }
 
 export const DEFAULT_SETTINGS: CalendarPluginSettings = {
@@ -48,6 +52,8 @@ export const DEFAULT_SETTINGS: CalendarPluginSettings = {
 	reminderLeadMinutes: 10,
 	allDayReminderTime: "09:00",
 	reminderState: { ...EMPTY_REMINDER_STATE, items: {} },
+	dailyDigestEnabled: true,
+	dailyDigestTime: "08:00",
 };
 
 function generateCategoryId(): string {
@@ -207,6 +213,26 @@ export class CalendarSettingTab extends PluginSettingTab {
 				text.setValue(settings.allDayReminderTime).onChange(async (value) => {
 					if (/^\d{1,2}:\d{2}$/.test(value)) {
 						settings.allDayReminderTime = value;
+						await this.plugin.saveSettings();
+					}
+				});
+			});
+
+		new Setting(containerEl)
+			.setName("毎朝の予定まとめ通知")
+			.setDesc("その日に予定・タスクがある日だけ、終日・時刻付きをまとめて1通で通知します。")
+			.addToggle((toggle) =>
+				toggle.setValue(settings.dailyDigestEnabled).onChange(async (value) => {
+					settings.dailyDigestEnabled = value;
+					await this.plugin.saveSettings();
+					await this.plugin.reminders.sync();
+				})
+			)
+			.addText((text) => {
+				text.inputEl.type = "time";
+				text.setValue(settings.dailyDigestTime).onChange(async (value) => {
+					if (/^\d{1,2}:\d{2}$/.test(value)) {
+						settings.dailyDigestTime = value;
 						await this.plugin.saveSettings();
 					}
 				});

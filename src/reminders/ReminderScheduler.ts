@@ -1,6 +1,8 @@
 import { App, Component, Notice, moment, requestUrl } from "obsidian";
 import type CalendarNotesPlugin from "../main";
 import { buildOccurrences } from "../views/renderers/shared";
+import { WEEKDAY_LABELS_JA } from "../constants";
+import type { OccurrenceInstance } from "../data/types";
 
 /** ntfy accepts scheduled delivery between 10 seconds and 3 days ahead. */
 const MIN_DELAY_SEC = 15;
@@ -237,7 +239,54 @@ export class ReminderScheduler extends Component {
 			const seqId = `cn-${hashParts(`${event.filePath}|${occ.occurrenceDate}`)}`;
 			out.set(seqId, { seqId, fireAt, title: event.title, message, sig: hashParts(`${fireAt}|${event.title}|${message}`) });
 		}
+
+		if (settings.dailyDigestEnabled) this.addDigests(out, occurrences, nowSec);
 		return out;
+	}
+
+	/** One summary push per day (all-day + timed) at the configured morning time, only for days that have entries. */
+	private addDigests(out: Map<string, DesiredReminder>, occurrences: OccurrenceInstance[], nowSec: number): void {
+		const { settings } = this.plugin;
+		const byDate = new Map<string, OccurrenceInstance[]>();
+		for (const occ of occurrences) {
+			const { event } = occ;
+			if (event.remind === "off") continue;
+			if (event.kind === "task" && event.completed.type === "complete") continue;
+			const bucket = byDate.get(occ.occurrenceDate);
+			if (bucket) bucket.push(occ);
+			else byDate.set(occ.occurrenceDate, [occ]);
+		}
+
+		const todayKey = moment().format("YYYY-MM-DD");
+		for (const [date, occs] of byDate) {
+			const fire = moment(`${date} ${settings.dailyDigestTime}`, "YYYY-MM-DD H:mm");
+			if (!fire.isValid()) continue;
+			const fireAt = fire.unix();
+			const delay = fireAt - nowSec;
+			if (delay < MIN_DELAY_SEC || delay > MAX_DELAY_SEC) continue;
+
+			const sorted = [...occs].sort((a, b) => {
+				const at = !a.event.allDay && a.event.startTime ? a.event.startTime : "";
+				const bt = !b.event.allDay && b.event.startTime ? b.event.startTime : "";
+				if (!at !== !bt) return at ? 1 : -1; // all-day first
+				return at.localeCompare(bt);
+			});
+			const MAX_LINES = 30;
+			const lines = sorted.slice(0, MAX_LINES).map((occ) => {
+				const { event } = occ;
+				const timed = !event.allDay && event.startTime;
+				const when = timed ? `${event.startTime}${event.endTime ? `-${event.endTime}` : ""}` : "終日";
+				return `${event.kind === "task" ? "☐ " : ""}${when} ${event.title}`;
+			});
+			if (sorted.length > MAX_LINES) lines.push(`ほか ${sorted.length - MAX_LINES} 件`);
+
+			const day = moment(date, "YYYY-MM-DD");
+			const label = date === todayKey ? "今日" : `${day.format("M/D")}(${WEEKDAY_LABELS_JA[day.day()]})`;
+			const title = `${label}の予定 ${sorted.length}件`;
+			const message = lines.join("\n");
+			const seqId = `cn-digest-${date}`;
+			out.set(seqId, { seqId, fireAt, title, message, sig: hashParts(`${fireAt}|${title}|${message}`) });
+		}
 	}
 
 	private async schedule(want: DesiredReminder): Promise<boolean> {
