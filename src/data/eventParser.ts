@@ -69,6 +69,14 @@ function parseRecurDate(raw: unknown, fieldName: string, filePath: string): stri
 	return raw;
 }
 
+function parseRemind(raw: unknown): number | "off" | null {
+	if (raw === false) return "off";
+	if (typeof raw === "string" && raw.trim().toLowerCase() === "off") return "off";
+	if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
+	if (typeof raw === "string" && /^\d+$/.test(raw.trim())) return parseInt(raw.trim(), 10);
+	return null;
+}
+
 /**
  * Parses a note's frontmatter into a NoteEvent. Defensive/lenient throughout — the only
  * hard gate (a non-object frontmatter) is applied by the caller before this is invoked.
@@ -124,5 +132,6 @@ export function parseEventFrontmatter(
 		daysOfWeek,
 		startRecur,
 		endRecur,
+		remind: parseRemind(frontmatter.remind),
 	};
 }

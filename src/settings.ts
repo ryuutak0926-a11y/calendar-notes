@@ -3,6 +3,7 @@ import type CalendarNotesPlugin from "./main";
 import { DEFAULT_COLOR_PALETTE, DEFAULT_TIME_GRID_INTERVAL } from "./constants";
 import type { CategoryKind } from "./data/types";
 import { colorForKey } from "./utils/colorHash";
+import { EMPTY_REMINDER_STATE, generateTopic, type ReminderState } from "./reminders/ReminderScheduler";
 
 export interface CalendarCategory {
 	id: string;
@@ -22,6 +23,17 @@ export interface CalendarPluginSettings {
 	colorPalette: string[];
 	/** Minute granularity for the Week/Day timeline grid and slot-click snapping. */
 	timeGridInterval: 15 | 30;
+	/** Push reminders via ntfy scheduled delivery (works while Obsidian is closed). */
+	remindersEnabled: boolean;
+	ntfyServer: string;
+	/** Acts as the shared secret on a public ntfy server — keep it unguessable. */
+	ntfyTopic: string;
+	/** Default minutes before a timed event/task. */
+	reminderLeadMinutes: number;
+	/** "HH:mm" at which all-day events/tasks notify. */
+	allDayReminderTime: string;
+	/** Bookkeeping of what is currently scheduled on the ntfy server (not a user setting). */
+	reminderState: ReminderState;
 }
 
 export const DEFAULT_SETTINGS: CalendarPluginSettings = {
@@ -30,6 +42,12 @@ export const DEFAULT_SETTINGS: CalendarPluginSettings = {
 	showHolidays: true,
 	colorPalette: [...DEFAULT_COLOR_PALETTE],
 	timeGridInterval: DEFAULT_TIME_GRID_INTERVAL,
+	remindersEnabled: false,
+	ntfyServer: "https://ntfy.sh",
+	ntfyTopic: "",
+	reminderLeadMinutes: 10,
+	allDayReminderTime: "09:00",
+	reminderState: { ...EMPTY_REMINDER_STATE, items: {} },
 };
 
 function generateCategoryId(): string {
@@ -89,6 +107,8 @@ export class CalendarSettingTab extends PluginSettingTab {
 					})
 			);
 
+		this.renderReminderSettings(containerEl);
+
 		containerEl.createEl("h3", { text: "Categories" });
 		containerEl.createEl("p", {
 			text: "Each category maps one vault folder to a calendar source: schedule notes are date-fixed and passive, task notes need active work and may have an unset date. Notes in a folder with no matching category are ignored.",
@@ -113,6 +133,95 @@ export class CalendarSettingTab extends PluginSettingTab {
 				this.plugin.refreshCalendarViews();
 			})
 		);
+	}
+
+	private renderReminderSettings(containerEl: HTMLElement): void {
+		const settings = this.plugin.settings;
+		containerEl.createEl("h3", { text: "プッシュ通知 (ntfy)" });
+		containerEl.createEl("p", {
+			text: "スマホの ntfy アプリでこのトピックを購読すると、Obsidian を閉じていても予定の開始前に通知が届きます。予約は直近3日分で、Obsidian を開いたとき・予定の変更時・30分ごとに更新されます。予定のタイトルと時刻が ntfy のサーバーに送信されます。",
+			cls: "setting-item-description",
+		});
+
+		new Setting(containerEl).setName("プッシュ通知を有効にする").addToggle((toggle) =>
+			toggle.setValue(settings.remindersEnabled).onChange(async (value) => {
+				settings.remindersEnabled = value;
+				if (value && !settings.ntfyTopic) settings.ntfyTopic = generateTopic();
+				await this.plugin.saveSettings();
+				await this.plugin.reminders.sync();
+				this.display();
+			})
+		);
+		if (!settings.remindersEnabled) return;
+
+		new Setting(containerEl)
+			.setName("トピック名")
+			.setDesc("ntfy アプリで購読する名前。公開サーバーではこの名前が秘密の代わりなので、推測されにくいものを使ってください。")
+			.addText((text) =>
+				text.setValue(settings.ntfyTopic).onChange(async (value) => {
+					settings.ntfyTopic = value.trim();
+					await this.plugin.saveSettings();
+				})
+			)
+			.addExtraButton((button) =>
+				button
+					.setIcon("refresh-cw")
+					.setTooltip("ランダムなトピック名を再生成")
+					.onClick(async () => {
+						settings.ntfyTopic = generateTopic();
+						await this.plugin.saveSettings();
+						this.display();
+					})
+			);
+
+		new Setting(containerEl)
+			.setName("ntfy サーバー URL")
+			.setDesc("自前サーバーを使う場合に変更。")
+			.addText((text) =>
+				text.setValue(settings.ntfyServer).onChange(async (value) => {
+					settings.ntfyServer = value.trim() || "https://ntfy.sh";
+					await this.plugin.saveSettings();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("通知のタイミング(分前)")
+			.setDesc("時刻付きの予定・タスクの既定値。ノートの frontmatter `remind: 30` で個別指定、`remind: false` で無効化。")
+			.addText((text) => {
+				text.inputEl.type = "number";
+				text.inputEl.min = "0";
+				text.setValue(String(settings.reminderLeadMinutes)).onChange(async (value) => {
+					const n = parseInt(value, 10);
+					if (Number.isFinite(n) && n >= 0) {
+						settings.reminderLeadMinutes = n;
+						await this.plugin.saveSettings();
+					}
+				});
+			});
+
+		new Setting(containerEl)
+			.setName("終日の通知時刻")
+			.setDesc("終日の予定・タスクを当日に通知する時刻。")
+			.addText((text) => {
+				text.inputEl.type = "time";
+				text.setValue(settings.allDayReminderTime).onChange(async (value) => {
+					if (/^\d{1,2}:\d{2}$/.test(value)) {
+						settings.allDayReminderTime = value;
+						await this.plugin.saveSettings();
+					}
+				});
+			});
+
+		new Setting(containerEl)
+			.setName("確認")
+			.setDesc("設定の変更後は「今すぐ同期」で予約を更新します。")
+			.addButton((button) => button.setButtonText("テスト通知を送信").onClick(() => void this.plugin.reminders.sendTest()))
+			.addButton((button) =>
+				button.setButtonText("今すぐ同期").onClick(async () => {
+					await this.plugin.saveSettings();
+					await this.plugin.reminders.sync({ notify: true });
+				})
+			);
 	}
 
 	private renderCategories(container: HTMLElement): void {

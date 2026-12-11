@@ -3,16 +3,21 @@ import { VIEW_TYPE_CALENDAR } from "./constants";
 import { CalendarView } from "./views/CalendarView";
 import { CalendarSettingTab, CalendarPluginSettings, DEFAULT_SETTINGS } from "./settings";
 import { EventStore } from "./data/EventStore";
+import { ReminderScheduler } from "./reminders/ReminderScheduler";
 
 export default class CalendarNotesPlugin extends Plugin {
 	settings: CalendarPluginSettings = DEFAULT_SETTINGS;
 	eventStore!: EventStore;
+	reminders!: ReminderScheduler;
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
 
 		this.eventStore = new EventStore(this.app, this);
 		this.addChild(this.eventStore);
+
+		this.reminders = new ReminderScheduler(this.app, this);
+		this.addChild(this.reminders);
 
 		this.registerView(VIEW_TYPE_CALENDAR, (leaf) => new CalendarView(leaf, this));
 
@@ -26,6 +31,12 @@ export default class CalendarNotesPlugin extends Plugin {
 			callback: () => void this.activateView(),
 		});
 
+		this.addCommand({
+			id: "sync-reminders",
+			name: "Sync push reminders now",
+			callback: () => void this.reminders.sync({ notify: true }),
+		});
+
 		this.addSettingTab(new CalendarSettingTab(this.app, this));
 	}
 
@@ -35,6 +46,9 @@ export default class CalendarNotesPlugin extends Plugin {
 
 	async loadSettings(): Promise<void> {
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+		if (!this.settings.reminderState || typeof this.settings.reminderState.items !== "object") {
+			this.settings.reminderState = { server: "", topic: "", items: {} };
+		}
 	}
 
 	async saveSettings(): Promise<void> {

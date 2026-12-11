@@ -31,6 +31,8 @@ export interface NoteEvent {
 	/** "YYYY-MM-DD" recurrence window bounds. */
 	startRecur: string | null;
 	endRecur: string | null;
+	/** Per-note reminder override: minutes before start (number), "off" to disable, null = use the global default. */
+	remind: number | "off" | null;
 }
 
 /**
@@ -60,4 +62,5 @@ export interface EventFrontmatter {
 	daysOfWeek?: string[];
 	startRecur?: string;
 	endRecur?: string;
+	remind?: number | false;
 }
